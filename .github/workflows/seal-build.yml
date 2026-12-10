@@ -1,0 +1,81 @@
+name: seal-build
+
+# Upstream (beaugunderson/ip-address) has no GitHub Actions CI; its tests run on
+# CircleCI (.circleci/config.yml: install packages, then ./coverage.sh ->
+# `npm run test-ci` = `nyc mocha`). This workflow mirrors that: `npm ci`, the
+# package's own `build` script (tsc), the mocha suite, then `npm pack`.
+
+on:
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: "mocha --grep pattern; empty runs the full suite"
+        required: false
+        default: ""
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20.5.1"
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Test (Node 20)
+        run: |
+          echo "=== Testing with Node 20 ==="
+          node --version
+          if [ -n "${{ inputs.test-filter }}" ]; then
+            npx mocha --grep "${{ inputs.test-filter }}"
+          else
+            npm test
+          fi
+
+      - name: Pack
+        run: |
+          npm i -g npm@10.1.0
+          npm --version
+          mkdir -p pack-out
+          npm pack --pack-destination pack-out
+
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: npm-package
+          path: pack-out/*.tgz
+          if-no-files-found: error
+
+      # Node 12 is the package's engines floor (">= 12"). Reuse the node_modules
+      # installed above and rerun the same mocha suite on that runtime. The
+      # locked typescript 5.2 (engines >=14.17) uses `??` and cannot load on
+      # Node 12, so ts-node compiles the tests with typescript 4.9.5 (the last
+      # release supporting Node 12), installed outside the project tree.
+      - name: Install Node 12-compatible TypeScript for ts-node
+        run: npm install --no-save --no-package-lock --prefix "$RUNNER_TEMP/ts-node12" typescript@4.9.5
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "12"
+          cache: npm
+
+      - name: Test (Node 12)
+        env:
+          TS_NODE_COMPILER: ${{ runner.temp }}/ts-node12/node_modules/typescript
+        run: |
+          echo "=== Testing with Node 12 ==="
+          node --version
+          if [ -n "${{ inputs.test-filter }}" ]; then
+            ./node_modules/.bin/mocha --grep "${{ inputs.test-filter }}"
+          else
+            ./node_modules/.bin/mocha
+          fi
